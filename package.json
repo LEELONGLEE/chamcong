@@ -14,7 +14,11 @@
 		"publish": true
 	},
 	"dependencies": {
+		"@firebase/eslint-plugin-security-rules": "^0.0.2",
+		"eslint": "^10.16.0",
+		"firebase": "^13.4.0",
 		"isbot": "5.1.32",
+		"lucide-react": "^1.87.0",
 		"react": "19.2.1",
 		"react-dom": "19.2.1",
 		"react-router": "7.9.6"
@@ -40,7 +44,8 @@
 		"deploy": "wrangler deploy",
 		"dev": "react-router dev",
 		"preview": "npm run build && vite preview",
-		"typecheck": "npm run typegen && tsc -b"
+		"typecheck": "npm run cf-typegen && tsc -b",
+		"lint": "npm run cf-typegen && tsc -b && eslint firestore.rules"
 	},
 	"type": "module"
 }

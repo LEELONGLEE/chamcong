@@ -1,17 +1,17 @@
 import type { Route } from "./+types/home";
-import { Welcome } from "../welcome/welcome";
+import { PayrollWorkspace } from "../components/PayrollWorkspace";
 
 export function meta({}: Route.MetaArgs) {
 	return [
-		{ title: "New React Router App" },
-		{ name: "description", content: "Welcome to React Router!" },
+		{ title: "Chấm Công & Lương Chuyên Cần" },
+		{
+			name: "description",
+			content:
+				"Hệ thống quản lý chấm công, theo dõi ngày nghỉ, đi trễ, về sớm và tính lương thưởng chuyên cần đồng bộ đa thiết bị.",
+		},
 	];
 }
 
-export function loader({ context }: Route.LoaderArgs) {
-	return { message: context.cloudflare.env.VALUE_FROM_CLOUDFLARE };
-}
-
-export default function Home({ loaderData }: Route.ComponentProps) {
-	return <Welcome message={loaderData.message} />;
+export default function Home() {
+	return <PayrollWorkspace />;
 }
