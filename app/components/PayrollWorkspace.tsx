@@ -1,29 +1,9 @@
 import { useState, useEffect, useMemo } from "react";
-import {
-	collection,
-	doc,
-	setDoc,
-	updateDoc,
-	deleteDoc,
-	onSnapshot,
-	query,
-	where,
-	serverTimestamp,
-	Timestamp,
-} from "firebase/firestore";
-import {
-	signInWithPopup,
-	signOut,
-	onAuthStateChanged,
-	type User,
-} from "firebase/auth";
+import type { User } from "firebase/auth";
+import type { Timestamp } from "firebase/firestore";
 import {
 	Plus,
 	Search,
-	Building2,
-	Briefcase,
-	Calendar,
-	Clock,
 	AlertTriangle,
 	CheckCircle2,
 	Trash2,
@@ -41,9 +21,7 @@ import {
 	FileSpreadsheet,
 } from "lucide-react";
 import {
-	db,
-	auth,
-	googleProvider,
+	loadFirebaseClient,
 	OperationType,
 	handleFirestoreError,
 	testConnection,
@@ -303,73 +281,99 @@ export function PayrollWorkspace() {
 		testConnection();
 	}, []);
 
-	// Listen to Firebase Auth state
+	// Listen to Firebase Auth state (browser only)
 	useEffect(() => {
-		const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
-			setUser(currentUser);
+		if (typeof window === "undefined") return;
+		let unsubAuth: (() => void) | undefined;
+		let cancelled = false;
+
+		loadFirebaseClient().then(({ auth, authMod }) => {
+			if (cancelled) return;
+			unsubAuth = authMod.onAuthStateChanged(auth, (currentUser) => {
+				setUser(currentUser);
+			});
 		});
-		return () => unsubAuth();
+
+		return () => {
+			cancelled = true;
+			if (unsubAuth) unsubAuth();
+		};
 	}, []);
 
-	// Real-time Firestore listener by workspaceCode
+	// Real-time Firestore listener by workspaceCode (browser only)
 	useEffect(() => {
-		if (!workspaceCode) return;
+		if (typeof window === "undefined" || !workspaceCode) return;
 		setLoading(true);
 		setSyncStatus("syncing");
 
-		const recordsRef = collection(db, "employee_records");
-		const q = query(recordsRef, where("workspaceCode", "==", workspaceCode));
+		let unsubscribe: (() => void) | undefined;
+		let cancelled = false;
 
-		const unsubscribe = onSnapshot(
-			q,
-			(snapshot) => {
-				const loaded: EmployeeRecord[] = [];
-				snapshot.forEach((docSnap) => {
-					const data = docSnap.data();
-					loaded.push({
-						id: docSnap.id,
-						employeeCode: String(data.employeeCode || ""),
-						fullName: String(data.fullName || ""),
-						branch: String(data.branch || ""),
-						position: String(data.position || ""),
-						monthKey: String(data.monthKey || "2026-12"),
-						baseSalary: Number(data.baseSalary || 0),
-						targetAttendanceBonus: Number(data.targetAttendanceBonus || 0),
-						standardWorkDays: Number(data.standardWorkDays || 26),
-						leaveDays: Number(data.leaveDays || 0),
-						lateDays: Number(data.lateDays || 0),
-						earlyLeaveDays: Number(data.earlyLeaveDays || 0),
-						notes: String(data.notes || ""),
-						workspaceCode: String(data.workspaceCode || workspaceCode),
-						ownerId: String(data.ownerId || "shared"),
-						createdAt: data.createdAt || null,
-						updatedAt: data.updatedAt || null,
-					});
-				});
-
-				loaded.sort((a, b) =>
-					a.employeeCode.localeCompare(b.employeeCode, "vi")
+		loadFirebaseClient()
+			.then(({ db, firestoreMod }) => {
+				if (cancelled) return;
+				const recordsRef = firestoreMod.collection(db, "employee_records");
+				const q = firestoreMod.query(
+					recordsRef,
+					firestoreMod.where("workspaceCode", "==", workspaceCode)
 				);
-				setRecords(loaded);
-				setLoading(false);
-				setSyncStatus("connected");
 
-				// Cache locally as offline backup
-				if (typeof window !== "undefined") {
-					window.localStorage.setItem(
-						`chamcong_backup_${workspaceCode}`,
-						JSON.stringify(loaded)
-					);
-				}
-			},
-			(error) => {
+				unsubscribe = firestoreMod.onSnapshot(
+					q,
+					(snapshot) => {
+						const loaded: EmployeeRecord[] = [];
+						snapshot.forEach((docSnap) => {
+							const data = docSnap.data();
+							loaded.push({
+								id: docSnap.id,
+								employeeCode: String(data.employeeCode || ""),
+								fullName: String(data.fullName || ""),
+								branch: String(data.branch || ""),
+								position: String(data.position || ""),
+								monthKey: String(data.monthKey || "2026-12"),
+								baseSalary: Number(data.baseSalary || 0),
+								targetAttendanceBonus: Number(data.targetAttendanceBonus || 0),
+								standardWorkDays: Number(data.standardWorkDays || 26),
+								leaveDays: Number(data.leaveDays || 0),
+								lateDays: Number(data.lateDays || 0),
+								earlyLeaveDays: Number(data.earlyLeaveDays || 0),
+								notes: String(data.notes || ""),
+								workspaceCode: String(data.workspaceCode || workspaceCode),
+								ownerId: String(data.ownerId || "shared"),
+								createdAt: data.createdAt || null,
+								updatedAt: data.updatedAt || null,
+							});
+						});
+
+						loaded.sort((a, b) =>
+							a.employeeCode.localeCompare(b.employeeCode, "vi")
+						);
+						setRecords(loaded);
+						setLoading(false);
+						setSyncStatus("connected");
+
+						window.localStorage.setItem(
+							`chamcong_backup_${workspaceCode}`,
+							JSON.stringify(loaded)
+						);
+					},
+					(error) => {
+						setLoading(false);
+						setSyncStatus("error");
+						handleFirestoreError(error, OperationType.LIST, "employee_records");
+					}
+				);
+			})
+			.catch((err) => {
+				console.error("Failed to initialize Firestore listener:", err);
 				setLoading(false);
 				setSyncStatus("error");
-				handleFirestoreError(error, OperationType.LIST, "employee_records");
-			}
-		);
+			});
 
-		return () => unsubscribe();
+		return () => {
+			cancelled = true;
+			if (unsubscribe) unsubscribe();
+		};
 	}, [workspaceCode]);
 
 	const showNotification = (type: "success" | "error", text: string) => {
@@ -577,9 +581,14 @@ export function PayrollWorkspace() {
 		setIsSubmitting(true);
 
 		try {
+			const { db, firestoreMod } = await loadFirebaseClient();
 			if (editingRecordId) {
-				const docRef = doc(db, "employee_records", editingRecordId);
-				await updateDoc(docRef, {
+				const docRef = firestoreMod.doc(
+					db,
+					"employee_records",
+					editingRecordId
+				);
+				await firestoreMod.updateDoc(docRef, {
 					employeeCode: cleanCode,
 					fullName: cleanName,
 					branch: finalBranch,
@@ -592,7 +601,7 @@ export function PayrollWorkspace() {
 					lateDays: lateDaysNum,
 					earlyLeaveDays: earlyLeaveDaysNum,
 					notes: cleanNotes,
-					updatedAt: serverTimestamp(),
+					updatedAt: firestoreMod.serverTimestamp(),
 				});
 				showNotification(
 					"success",
@@ -602,8 +611,8 @@ export function PayrollWorkspace() {
 				const safeId = `${workspaceCode}_${cleanMonth}_${cleanCode}_${Date.now()}`
 					.replace(/[^a-zA-Z0-9_\-]/g, "_")
 					.slice(0, 120);
-				const docRef = doc(db, "employee_records", safeId);
-				await setDoc(docRef, {
+				const docRef = firestoreMod.doc(db, "employee_records", safeId);
+				await firestoreMod.setDoc(docRef, {
 					employeeCode: cleanCode,
 					fullName: cleanName,
 					branch: finalBranch,
@@ -618,8 +627,8 @@ export function PayrollWorkspace() {
 					notes: cleanNotes,
 					workspaceCode: workspaceCode,
 					ownerId: user ? user.uid : "shared",
-					createdAt: serverTimestamp(),
-					updatedAt: serverTimestamp(),
+					createdAt: firestoreMod.serverTimestamp(),
+					updatedAt: firestoreMod.serverTimestamp(),
 				});
 				showNotification(
 					"success",
@@ -655,17 +664,21 @@ export function PayrollWorkspace() {
 		);
 		if (nextVal === currentVal) return;
 
-		const updatedPayload = {
-			leaveDays: field === "leaveDays" ? nextVal : rec.leaveDays,
-			lateDays: field === "lateDays" ? Math.round(nextVal) : rec.lateDays,
-			earlyLeaveDays:
-				field === "earlyLeaveDays" ? Math.round(nextVal) : rec.earlyLeaveDays,
-			notes: rec.notes,
-			updatedAt: serverTimestamp(),
-		};
-
 		try {
-			await updateDoc(doc(db, "employee_records", rec.id), updatedPayload);
+			const { db, firestoreMod } = await loadFirebaseClient();
+			const updatedPayload = {
+				leaveDays: field === "leaveDays" ? nextVal : rec.leaveDays,
+				lateDays: field === "lateDays" ? Math.round(nextVal) : rec.lateDays,
+				earlyLeaveDays:
+					field === "earlyLeaveDays" ? Math.round(nextVal) : rec.earlyLeaveDays,
+				notes: rec.notes,
+				updatedAt: firestoreMod.serverTimestamp(),
+			};
+
+			await firestoreMod.updateDoc(
+				firestoreMod.doc(db, "employee_records", rec.id),
+				updatedPayload
+			);
 			if (selectedDetailRecord && selectedDetailRecord.id === rec.id) {
 				setSelectedDetailRecord({
 					...selectedDetailRecord,
@@ -685,7 +698,10 @@ export function PayrollWorkspace() {
 
 	const handleDeleteRecord = async (rec: EmployeeRecord) => {
 		try {
-			await deleteDoc(doc(db, "employee_records", rec.id));
+			const { db, firestoreMod } = await loadFirebaseClient();
+			await firestoreMod.deleteDoc(
+				firestoreMod.doc(db, "employee_records", rec.id)
+			);
 			if (selectedDetailRecord?.id === rec.id) {
 				setSelectedDetailRecord(null);
 			}
@@ -705,17 +721,21 @@ export function PayrollWorkspace() {
 	const handleSeedSampleData = async () => {
 		setIsSubmitting(true);
 		try {
+			const { db, firestoreMod } = await loadFirebaseClient();
 			for (const item of SAMPLE_EMPLOYEES) {
 				const safeId = `${workspaceCode}_${item.monthKey}_${item.employeeCode}`
 					.replace(/[^a-zA-Z0-9_\-]/g, "_")
 					.slice(0, 120);
-				await setDoc(doc(db, "employee_records", safeId), {
-					...item,
-					workspaceCode,
-					ownerId: user ? user.uid : "shared",
-					createdAt: serverTimestamp(),
-					updatedAt: serverTimestamp(),
-				});
+				await firestoreMod.setDoc(
+					firestoreMod.doc(db, "employee_records", safeId),
+					{
+						...item,
+						workspaceCode,
+						ownerId: user ? user.uid : "shared",
+						createdAt: firestoreMod.serverTimestamp(),
+						updatedAt: firestoreMod.serverTimestamp(),
+					}
+				);
 			}
 			showNotification(
 				"success",
@@ -769,7 +789,8 @@ export function PayrollWorkspace() {
 
 	const handleGoogleSignIn = async () => {
 		try {
-			await signInWithPopup(auth, googleProvider);
+			const { auth, googleProvider, authMod } = await loadFirebaseClient();
+			await authMod.signInWithPopup(auth, googleProvider);
 			showNotification("success", "Đăng nhập tài khoản Google thành công.");
 		} catch (error) {
 			showNotification(
@@ -782,7 +803,8 @@ export function PayrollWorkspace() {
 	};
 
 	const handleGoogleSignOut = async () => {
-		await signOut(auth);
+		const { auth, authMod } = await loadFirebaseClient();
+		await authMod.signOut(auth);
 		showNotification("success", "Đã đăng xuất tài khoản.");
 	};
 
@@ -885,7 +907,7 @@ export function PayrollWorkspace() {
 					<button
 						type="button"
 						onClick={() => setActiveSection("bang-luong")}
-						className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+						className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer ${
 							activeSection === "bang-luong"
 								? "border-blue-600 text-slate-900 dark:text-white font-semibold"
 								: "border-transparent hover:text-slate-900 dark:hover:text-white"
@@ -896,7 +918,7 @@ export function PayrollWorkspace() {
 					<button
 						type="button"
 						onClick={() => setActiveSection("cham-cong")}
-						className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+						className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer ${
 							activeSection === "cham-cong"
 								? "border-blue-600 text-slate-900 dark:text-white font-semibold"
 								: "border-transparent hover:text-slate-900 dark:hover:text-white"
@@ -910,7 +932,7 @@ export function PayrollWorkspace() {
 							resetForm();
 							setActiveSection("tao-moi");
 						}}
-						className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+						className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer ${
 							activeSection === "tao-moi"
 								? "border-blue-600 text-slate-900 dark:text-white font-semibold"
 								: "border-transparent hover:text-slate-900 dark:hover:text-white"
@@ -921,7 +943,7 @@ export function PayrollWorkspace() {
 					<button
 						type="button"
 						onClick={() => setActiveSection("dong-bo")}
-						className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+						className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer ${
 							activeSection === "dong-bo"
 								? "border-blue-600 text-slate-900 dark:text-white font-semibold"
 								: "border-transparent hover:text-slate-900 dark:hover:text-white"

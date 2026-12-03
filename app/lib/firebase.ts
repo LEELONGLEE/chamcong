@@ -1,13 +1,4 @@
-import { initializeApp, getApps, getApp } from "firebase/app";
-import { getAuth, GoogleAuthProvider } from "firebase/auth";
-import { getFirestore, doc, getDocFromServer } from "firebase/firestore";
 import firebaseConfig from "../../firebase-applet-config.json";
-
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
-
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
 
 export enum OperationType {
 	CREATE = "create",
@@ -35,21 +26,64 @@ export interface FirestoreErrorInfo {
 	};
 }
 
+// Dynamic client-only bundle cache so Firebase / Protobuf is NEVER imported in Cloudflare Workers SSR isolate
+let firebaseClientPromise: Promise<{
+	db: import("firebase/firestore").Firestore;
+	auth: import("firebase/auth").Auth;
+	googleProvider: import("firebase/auth").GoogleAuthProvider;
+	firestoreMod: typeof import("firebase/firestore");
+	authMod: typeof import("firebase/auth");
+}> | null = null;
+
+let activeAuthRef: import("firebase/auth").Auth | null = null;
+
+export async function loadFirebaseClient() {
+	if (typeof window === "undefined") {
+		throw new Error("Firebase client SDK can only be loaded in the browser.");
+	}
+	if (!firebaseClientPromise) {
+		firebaseClientPromise = (async () => {
+			const [appMod, firestoreMod, authMod] = await Promise.all([
+				import("firebase/app"),
+				import("firebase/firestore"),
+				import("firebase/auth"),
+			]);
+
+			const app =
+				appMod.getApps().length === 0
+					? appMod.initializeApp(firebaseConfig)
+					: appMod.getApp();
+
+			const db = firestoreMod.getFirestore(
+				app,
+				firebaseConfig.firestoreDatabaseId
+			);
+			const auth = authMod.getAuth(app);
+			const googleProvider = new authMod.GoogleAuthProvider();
+			activeAuthRef = auth;
+
+			return { db, auth, googleProvider, firestoreMod, authMod };
+		})();
+	}
+	return firebaseClientPromise;
+}
+
 export function handleFirestoreError(
 	error: unknown,
 	operationType: OperationType,
 	path: string | null
 ): never {
+	const currentUser = activeAuthRef?.currentUser;
 	const errInfo: FirestoreErrorInfo = {
 		error: error instanceof Error ? error.message : String(error),
 		authInfo: {
-			userId: auth.currentUser?.uid ?? null,
-			email: auth.currentUser?.email ?? null,
-			emailVerified: auth.currentUser?.emailVerified ?? null,
-			isAnonymous: auth.currentUser?.isAnonymous ?? null,
-			tenantId: auth.currentUser?.tenantId ?? null,
+			userId: currentUser?.uid ?? null,
+			email: currentUser?.email ?? null,
+			emailVerified: currentUser?.emailVerified ?? null,
+			isAnonymous: currentUser?.isAnonymous ?? null,
+			tenantId: currentUser?.tenantId ?? null,
 			providerInfo:
-				auth.currentUser?.providerData?.map((provider) => ({
+				currentUser?.providerData?.map((provider) => ({
 					providerId: provider.providerId,
 					email: provider.email,
 				})) || [],
@@ -68,7 +102,10 @@ export async function testConnection(): Promise<boolean> {
 	if (connectionTested) return true;
 	connectionTested = true;
 	try {
-		await getDocFromServer(doc(db, "test", "connection"));
+		const { db, firestoreMod } = await loadFirebaseClient();
+		await firestoreMod.getDocFromServer(
+			firestoreMod.doc(db, "test", "connection")
+		);
 		return true;
 	} catch (error) {
 		if (
